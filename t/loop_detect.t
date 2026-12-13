@@ -19,7 +19,7 @@ select STDERR; $| = 1;
 select STDOUT; $| = 1;
 
 my $t = Test::Nginx->new()->has(qw/http ngx_http_loop_detect_module/)
-	->plan(7);
+	->plan(11);
 
 $t->write_file_expand('nginx.conf', <<'EOF');
 
@@ -74,6 +74,14 @@ is(loop_value(cdn_get('/on',
 	'other; loops=4, edge; loops=2, tail; loops=1')),
 	'2|edge; loops=3, other; loops=4, tail; loops=1',
 	'preserve other CDN entries');
+is(loop_value(cdn_get('/on', 'EDGE; loops=1,   other; loops=4')),
+	'1|edge; loops=2, other; loops=4', 'remove first entry and spaces');
+is(loop_value(cdn_get('/on', 'other; loops=4, edge; loops=1')),
+	'1|edge; loops=2, other; loops=4', 'remove last entry');
+is(loop_value(cdn_get('/on', "a, edge; loops=1\x0d\x0aCDN-Loop: b")),
+	'1|edge; loops=2, a, b', 'preserve entries across multiple headers');
+is(loop_value(cdn_get('/on', 'edge; loops=1, edge; loops=2')),
+	'1|edge; loops=2, edge; loops=2', 'only consume the first matching entry');
 like(cdn_get('/on', 'edge; loops=3'), qr/508 /,
 	'default loop status');
 like(cdn_get('/custom', 'edge; loops=2'), qr/429 /,

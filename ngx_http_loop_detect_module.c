@@ -24,7 +24,8 @@ typedef struct {
 
 
 typedef struct {
-    ngx_str_t        extra_cdn_loop;
+    ngx_str_t        before;
+    ngx_str_t        after;
     ngx_int_t        current_loops;
 } ngx_http_loop_detect_ctx_t;
 
@@ -88,10 +89,10 @@ static ngx_command_t  ngx_http_loop_detect_commands[] = {
 static ngx_http_module_t  ngx_http_loop_detect_module_ctx = {
     ngx_http_loop_detect_add_variables,  /* preconfiguration */
     ngx_http_loop_detect_init,           /* postconfiguration */
-    NULL,                               /* create main configuration */
-    NULL,                               /* init main configuration */
-    NULL,                               /* create server configuration */
-    NULL,                               /* merge server configuration */
+    NULL,                                /* create main configuration */
+    NULL,                                /* init main configuration */
+    NULL,                                /* create server configuration */
+    NULL,                                /* merge server configuration */
     ngx_http_loop_detect_create_conf,    /* create location configuration */
     ngx_http_loop_detect_merge_conf      /* merge location configuration */
 };
@@ -101,14 +102,14 @@ ngx_module_t  ngx_http_loop_detect_module = {
     NGX_MODULE_V1,
     &ngx_http_loop_detect_module_ctx,    /* module context */
     ngx_http_loop_detect_commands,       /* module directives */
-    NGX_HTTP_MODULE,                    /* module type */
-    NULL,                               /* init master */
-    NULL,                               /* init module */
-    NULL,                               /* init process */
-    NULL,                               /* init thread */
-    NULL,                               /* exit thread */
-    NULL,                               /* exit process */
-    NULL,                               /* exit master */
+    NGX_HTTP_MODULE,                     /* module type */
+    NULL,                                /* init master */
+    NULL,                                /* init module */
+    NULL,                                /* init process */
+    NULL,                                /* init thread */
+    NULL,                                /* exit thread */
+    NULL,                                /* exit process */
+    NULL,                                /* exit master */
     NGX_MODULE_V1_PADDING
 };
 
@@ -176,8 +177,8 @@ ngx_http_loop_detect_create_conf(ngx_conf_t *cf)
 static char *
 ngx_http_loop_detect_merge_conf(ngx_conf_t *cf, void *parent, void *child)
 {
-    ngx_http_loop_detect_conf_t *prev = parent;
-    ngx_http_loop_detect_conf_t *conf = child;
+    ngx_http_loop_detect_conf_t  *prev = parent;
+    ngx_http_loop_detect_conf_t  *conf = child;
 
     ngx_conf_merge_value(conf->enable, prev->enable, 0);
     ngx_conf_merge_uint_value(conf->status_code, prev->status_code, 508);
@@ -261,118 +262,53 @@ static ngx_int_t
 ngx_http_loop_detect_parse_cdn_loop(ngx_http_request_t *r,
     ngx_http_loop_detect_ctx_t *ctx)
 {
-    ngx_http_loop_detect_conf_t *llcf;
-    ngx_http_variable_value_t   *value;
-    ngx_str_t                    cdn_loop_value;
-    ngx_int_t                    current_loops;
-    u_char                      *start, *last, *pos;
-    u_char                      *comma;
-    u_char                      *new_str;
-    size_t                       new_len;
+    u_char                       *start, *last, *pos, *comma;
+    ngx_http_variable_value_t    *value;
+    ngx_http_loop_detect_conf_t  *llcf;
 
     llcf = ngx_http_get_module_loc_conf(r, ngx_http_loop_detect_module);
-
     value = ngx_http_get_indexed_variable(r, llcf->http_cdn_loop_index);
 
-    if (value == NULL || value->not_found) {
-        ctx->current_loops = 0;
-        ctx->extra_cdn_loop.len = 0;
-        ctx->extra_cdn_loop.data = NULL;
-
+    if (value == NULL || value->not_found || value->len == 0) {
         return NGX_OK;
-
     }
 
-    cdn_loop_value.len = value->len;
-    cdn_loop_value.data = value->data;
+    start = value->data;
+    last = start + value->len;
 
-    current_loops = 0;
-    new_len = 0;
-    new_str = NULL;
-    start = cdn_loop_value.data;
-    last = start + cdn_loop_value.len;
-    pos = start;
-
-    while (pos < last) {
-
+    for (pos = start; pos < last; pos = comma + 1) {
         comma = ngx_strlchr(pos, last, ',');
         if (comma == NULL) {
             comma = last;
         }
 
-        if (pos == comma) {
-            pos++;
+        if (ngx_http_loop_detect_parse_cdn_info(pos, comma - pos, llcf->cdn_id,
+                                                &ctx->current_loops)
+            != NGX_OK)
+        {
+            if (comma == last) {
+                break;
+            }
+
             continue;
         }
 
-        if (ngx_http_loop_detect_parse_cdn_info(pos, (size_t) (comma - pos),
-            llcf->cdn_id, &current_loops) == NGX_OK)
-        {
-            if (pos == start) {
+        if (pos != start) {
+            ctx->before.data = start;
+            ctx->before.len = pos - start - 1;
 
-                if (comma == last) {
-                    break;
-                }
+        } else if (comma < last) {
+            comma++;
 
-                pos = comma + 1;
-
-                while (pos < last && *pos == ' ') {
-                    pos++;
-                }
-
-                new_len = last - pos;
-                new_str = ngx_palloc(r->pool, new_len + 1);
-                if (new_str == NULL) {
-                    return NGX_ERROR;
-                }
-
-                ngx_memcpy(new_str, pos, new_len);
-                new_str[new_len] = '\0';
-
-                break;
+            while (comma < last && *comma == ' ') {
+                comma++;
             }
-
-            if (comma == last) {
-
-                pos--; /* remove comma */
-
-                while (pos > start && *pos == ' ') {
-                    pos--;
-                }
-
-                new_len = pos - start;
-                new_str = ngx_palloc(r->pool, new_len + 1);
-                if (new_str == NULL) {
-                    return NGX_ERROR;
-                }
-
-                ngx_memcpy(new_str, start, new_len);
-                new_str[new_len] = '\0';
-
-                break;
-            }
-
-            pos--;
-
-            new_len = (size_t) (pos - start) + (last - comma);
-            new_str = ngx_palloc(r->pool, new_len + 1);
-            if (new_str == NULL) {
-                return NGX_ERROR;
-            }
-
-            ngx_memcpy(new_str, start, pos - start);
-            ngx_memcpy(new_str + (pos - start), comma, last - comma);
-            new_str[new_len] = '\0';
-
-            break;
         }
 
-        pos = comma + 1;
+        ctx->after.data = comma;
+        ctx->after.len = last - comma;
+        break;
     }
-
-    ctx->current_loops = current_loops;
-    ctx->extra_cdn_loop.len = new_len;
-    ctx->extra_cdn_loop.data = new_str;
 
     return NGX_OK;
 }
@@ -382,10 +318,10 @@ static ngx_int_t
 ngx_http_loop_detect_variable(ngx_http_request_t *r,
     ngx_http_variable_value_t *v, uintptr_t data)
 {
-    size_t                       len;
-    u_char                      *proxy_add_cdn_loop, *p;
-    ngx_http_loop_detect_ctx_t  *ctx;
-    ngx_http_loop_detect_conf_t *llcf;
+    u_char                       *p, *last, count[NGX_INT_T_LEN];
+    size_t                        len;
+    ngx_http_loop_detect_ctx_t   *ctx;
+    ngx_http_loop_detect_conf_t  *llcf;
 
     ctx = ngx_http_get_module_ctx(r, ngx_http_loop_detect_module);
     if (ctx == NULL) {
@@ -414,30 +350,37 @@ ngx_http_loop_detect_variable(ngx_http_request_t *r,
 
         llcf = ngx_http_get_module_loc_conf(r, ngx_http_loop_detect_module);
 
-        len = llcf->cdn_id.len + sizeof("; loops=") - 1 + NGX_INT_T_LEN + 1;
+        last = ngx_sprintf(count, "%i", ctx->current_loops + 1);
+        len = llcf->cdn_id.len + sizeof("; loops=") - 1 + (last - count);
 
-        if (ctx->extra_cdn_loop.len > 0) {
-            len += sizeof(", ") - 1 + ctx->extra_cdn_loop.len;
+        if (ctx->before.len || ctx->after.len) {
+            len += sizeof(", ") - 1 + ctx->before.len + ctx->after.len;
         }
 
-        proxy_add_cdn_loop = ngx_pnalloc(r->pool, len);
-
-        if (proxy_add_cdn_loop == NULL) {
+        p = ngx_pnalloc(r->pool, len);
+        if (p == NULL) {
             return NGX_ERROR;
         }
 
-        if (ctx->extra_cdn_loop.len > 0) {
-            p = ngx_sprintf(proxy_add_cdn_loop, "%V; loops=%i, %V",
-                            &llcf->cdn_id, ctx->current_loops + 1,
-                            &ctx->extra_cdn_loop);
+        v->data = p;
+        v->len = len;
 
-        } else {
-            p = ngx_sprintf(proxy_add_cdn_loop, "%V; loops=%i", &llcf->cdn_id,
-                            ctx->current_loops + 1);
+        p = ngx_cpymem(p, llcf->cdn_id.data, llcf->cdn_id.len);
+        p = ngx_cpymem(p, "; loops=", sizeof("; loops=") - 1);
+        p = ngx_cpymem(p, count, last - count);
+
+        if (ctx->before.len || ctx->after.len) {
+            *p++ = ',';
+            *p++ = ' ';
+
+            if (ctx->before.len) {
+                p = ngx_cpymem(p, ctx->before.data, ctx->before.len);
+            }
+
+            if (ctx->after.len) {
+                ngx_memcpy(p, ctx->after.data, ctx->after.len);
+            }
         }
-
-        v->len = p - proxy_add_cdn_loop;
-        v->data = proxy_add_cdn_loop;
     }
 
     v->valid = 1;
